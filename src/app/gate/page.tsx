@@ -5,17 +5,15 @@
 // Pressing the button asks the phone for a fresh GPS fix and sends it to
 // /api/gate. kpi only opens the gate when it can VERIFY the driver is within
 // 1 mile of the yard; no location, an old fix or an imprecise one all keep the
-// gate closed (and the attempt is still logged). The page also shows whether
-// the gate is open or closed right now. Identity = sx_driver cookie
+// gate closed (and the attempt is still logged). No open/closed status is
+// shown: there is no position sensor on the gate. Identity = sx_driver cookie
 // (middleware-gated).
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import styles from '../docs/page.module.css'
 import DriverBadge from '@/components/DriverBadge'
 
-type GateState = 'open' | 'closed' | 'unknown'
-type Status = { state: GateState; online: boolean | null; checkedAt: string; note: string | null }
-type Result = { ok: boolean; message: string; reason?: string | null; distanceMiles?: number | null; status?: Status | null }
+type Result = { ok: boolean; message: string; reason?: string | null; distanceMiles?: number | null }
 type Fix = { lat: number; lng: number; accuracy: number; positionAt: number }
 
 const GEO_ERRORS: Record<number, string> = { 1: 'permission_denied', 2: 'position_unavailable', 3: 'timeout' }
@@ -32,45 +30,9 @@ function getFix(): Promise<{ fix: Fix } | { geoError: string }> {
   })
 }
 
-const STATE_UI: Record<GateState, { label: string; color: string; bg: string; sub: string }> = {
-  open: { label: 'Open', color: 'var(--green-deep)', bg: 'rgba(22,163,74,0.12)', sub: 'The gate is open.' },
-  closed: { label: 'Closed', color: 'var(--red-dark)', bg: 'rgba(215,25,32,0.10)', sub: 'The gate is closed.' },
-  unknown: { label: 'Unknown', color: 'var(--mute)', bg: 'var(--paper-warm)', sub: 'Gate status is not available right now.' },
-}
-
 export default function GatePage() {
-  const [status, setStatus] = useState<Status | null>(null)
-  const [statusLoaded, setStatusLoaded] = useState(false)
   const [phase, setPhase] = useState<'idle' | 'locating' | 'sending'>('idle')
   const [result, setResult] = useState<Result | null>(null)
-  const fastUntil = useRef(0)
-
-  const loadStatus = useCallback(async () => {
-    try {
-      const r = await fetch('/api/gate', { cache: 'no-store' })
-      const j = await r.json()
-      setStatus(j?.status ?? null)
-    } catch {
-      setStatus(null)
-    } finally {
-      setStatusLoaded(true)
-    }
-  }, [])
-
-  // Status refresh: every 10s while the page is in front, every 3s for the
-  // minute after an open so the driver sees it move.
-  useEffect(() => {
-    loadStatus()
-    let last = Date.now()
-    const t = setInterval(() => {
-      if (document.visibilityState !== 'visible') return
-      const every = Date.now() < fastUntil.current ? 3000 : 10000
-      if (Date.now() - last >= every) { last = Date.now(); loadStatus() }
-    }, 1000)
-    const onVis = () => { if (document.visibilityState === 'visible') { last = Date.now(); loadStatus() } }
-    document.addEventListener('visibilitychange', onVis)
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis) }
-  }, [loadStatus])
 
   const open = async () => {
     if (phase !== 'idle') return
@@ -88,8 +50,6 @@ export default function GatePage() {
       })
       const j = (await r.json()) as Result
       setResult({ ...j, ok: j?.ok === true, message: j?.message || 'Something went wrong. Use the keypad.' })
-      if (j?.status) setStatus(j.status)
-      if (j?.ok === true) fastUntil.current = Date.now() + 60000
     } catch {
       setResult({ ok: false, message: 'No connection. Use the keypad.' })
     } finally {
@@ -97,7 +57,6 @@ export default function GatePage() {
     }
   }
 
-  const ui = STATE_UI[status?.state ?? 'unknown']
   const busy = phase !== 'idle'
 
   return (
@@ -110,21 +69,6 @@ export default function GatePage() {
 
       <h1 className={styles.screenTitle}>Yard Gate</h1>
       <p className={styles.screenSubtitle}>1121 W 2100 S · Salt Lake City</p>
-
-      <section className={styles.section}>
-        <p className={styles.sectionLabel}>Gate right now</p>
-        <div className={styles.card} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-          <span style={{
-            fontFamily: 'var(--display)', fontSize: 20, fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase',
-            padding: '8px 16px', borderRadius: 'var(--r-pill)', color: ui.color, background: ui.bg, whiteSpace: 'nowrap',
-          }}>
-            {statusLoaded ? ui.label : '…'}
-          </span>
-          <span style={{ fontSize: 13, color: 'var(--mute)', lineHeight: 1.4 }}>
-            {statusLoaded ? ui.sub : 'Checking the gate…'}
-          </span>
-        </div>
-      </section>
 
       <section className={styles.section}>
         <button className={styles.submitBtn} onClick={open} disabled={busy} style={{ padding: '26px 20px', fontSize: 20 }}>
