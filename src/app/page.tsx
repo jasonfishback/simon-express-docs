@@ -350,6 +350,74 @@ export default function HomePage() {
             </div>
           </div>
         </button>
+        {/* Yard gate card - blue accent; opens the gate inside the 1-mile geofence */}
+        <button
+          onClick={() => router.push('/gate')}
+          onTouchStart={() => setPressed('gate')}
+          onTouchEnd={() => setPressed(null)}
+          onTouchCancel={() => setPressed(null)}
+          onMouseDown={() => setPressed('gate')}
+          onMouseUp={() => setPressed(null)}
+          onMouseLeave={() => setPressed(null)}
+          style={{
+            width: '100%',
+            padding: '22px 24px',
+            background: pressed === 'gate'
+              ? 'linear-gradient(180deg, #E8252C 0%, var(--red) 60%, #C61119 100%)'
+              : 'rgba(255,255,255,0.78)',
+            backdropFilter: pressed === 'gate' ? undefined : 'saturate(180%) blur(20px)',
+            WebkitBackdropFilter: pressed === 'gate' ? undefined : 'saturate(180%) blur(20px)',
+            border: '1px solid',
+            borderColor: pressed === 'gate' ? 'var(--red-dark)' : 'rgba(11,11,12,0.06)',
+            borderRadius: 'var(--r-xl)',
+            cursor: 'pointer',
+            textAlign: 'left',
+            transition: 'all var(--t-fast) var(--ease)',
+            transform: pressed === 'gate' ? 'scale(0.98)' : 'scale(1)',
+            boxShadow: pressed === 'gate' ? 'var(--sh-red), var(--sh-inset)' : 'var(--sh-md)',
+            color: pressed === 'gate' ? '#fff' : 'var(--ink)',
+            fontFamily: 'var(--body)',
+            WebkitTapHighlightColor: 'transparent',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 18 }}>
+            <div style={{
+              width: 60, height: 60,
+              background: pressed === 'gate' ? 'rgba(255,255,255,0.20)' : 'rgba(37,99,235,0.10)',
+              border: '1px solid',
+              borderColor: pressed === 'gate' ? 'rgba(255,255,255,0.30)' : 'rgba(37,99,235,0.22)',
+              borderRadius: 'var(--r-lg)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              flexShrink: 0,
+              transition: 'all var(--t-fast) var(--ease)',
+            }}>
+              <svg
+                width="30" height="30" viewBox="0 0 24 24" fill="none"
+                stroke={pressed === 'gate' ? '#fff' : '#2563EB'}
+                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+              >
+                <line x1="3" y1="21" x2="3" y2="5"/>
+                <line x1="21" y1="21" x2="21" y2="5"/>
+                <line x1="3" y1="9" x2="21" y2="9"/>
+                <line x1="3" y1="17" x2="21" y2="17"/>
+                <line x1="8" y1="9" x2="8" y2="17"/>
+                <line x1="12" y1="9" x2="12" y2="17"/>
+                <line x1="16" y1="9" x2="16" y2="17"/>
+              </svg>
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <p
+                className="sx-display"
+                style={{ fontSize: 22, color: pressed === 'gate' ? '#fff' : 'var(--ink)', marginBottom: 4 }}
+              >
+                Yard Gate
+              </p>
+              <p style={{ fontSize: 13, color: pressed === 'gate' ? 'rgba(255,255,255,0.85)' : 'var(--mute)', lineHeight: 1.4 }}>
+                Open the gate when you are at the yard
+              </p>
+            </div>
+          </div>
+        </button>
       </main>
 
       {/* Footer — respects iOS home indicator */}
