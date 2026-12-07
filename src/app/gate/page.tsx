@@ -5,15 +5,16 @@
 // Pressing the button asks the phone for a fresh GPS fix and sends it to
 // /api/gate. kpi only opens the gate when it can VERIFY the driver is within
 // 1 mile of the yard; no location, an old fix or an imprecise one all keep the
-// gate closed (and the attempt is still logged). No open/closed status is
-// shown: there is no position sensor on the gate. Identity = sx_driver cookie
-// (middleware-gated).
+// gate closed (and the attempt is still logged). The open/closed shown is
+// kpi's best guess from the gate's schedule (there is no position sensor).
+// Identity = sx_driver cookie (middleware-gated).
 
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import styles from '../docs/page.module.css'
 import DriverBadge from '@/components/DriverBadge'
 
 type Result = { ok: boolean; message: string; reason?: string | null; distanceMiles?: number | null }
+type Status = { state: 'open' | 'closed'; basis?: string; detail?: string }
 type Fix = { lat: number; lng: number; accuracy: number; positionAt: number }
 
 const GEO_ERRORS: Record<number, string> = { 1: 'permission_denied', 2: 'position_unavailable', 3: 'timeout' }
@@ -33,6 +34,21 @@ function getFix(): Promise<{ fix: Fix } | { geoError: string }> {
 export default function GatePage() {
   const [phase, setPhase] = useState<'idle' | 'locating' | 'sending'>('idle')
   const [result, setResult] = useState<Result | null>(null)
+  const [status, setStatus] = useState<Status | null>(null)
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const r = await fetch('/api/gate', { cache: 'no-store' })
+      const j = await r.json()
+      const st = j?.status
+      setStatus(st && (st.state === 'open' || st.state === 'closed') && typeof st.detail === 'string' ? st : null)
+    } catch { /* keep the last one */ }
+  }, [])
+  useEffect(() => {
+    void loadStatus()
+    const t = setInterval(() => void loadStatus(), 30000)
+    return () => clearInterval(t)
+  }, [loadStatus])
 
   const open = async () => {
     if (phase !== 'idle') return
@@ -54,6 +70,7 @@ export default function GatePage() {
       setResult({ ok: false, message: 'No connection. Use the keypad.' })
     } finally {
       setPhase('idle')
+      void loadStatus()
     }
   }
 
@@ -69,6 +86,16 @@ export default function GatePage() {
 
       <h1 className={styles.screenTitle}>Yard Gate</h1>
       <p className={styles.screenSubtitle}>1121 W 2100 S · Salt Lake City</p>
+
+      {status && (
+        <section className={styles.section}>
+          <div className={styles.card} style={{ textAlign: 'center', borderLeft: `4px solid ${status.state === 'open' ? 'var(--red)' : 'var(--green)'}` }}>
+            <p style={{ fontSize: 12, color: 'var(--mute)', letterSpacing: 0.4, textTransform: 'uppercase' }}>Gate right now{status.basis === 'myq' ? '' : ' (best guess)'}</p>
+            <p style={{ fontSize: 30, fontWeight: 700, color: 'var(--ink)', lineHeight: 1.15 }}>{status.state === 'open' ? 'OPEN' : 'CLOSED'}</p>
+            <p style={{ fontSize: 13, color: 'var(--mute)' }}>{status.detail}</p>
+          </div>
+        </section>
+      )}
 
       <section className={styles.section}>
         <button className={styles.submitBtn} onClick={open} disabled={busy} style={{ padding: '26px 20px', fontSize: 20 }}>
