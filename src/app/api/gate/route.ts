@@ -15,6 +15,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { DRIVER_COOKIE, kpiBaseUrl, parseDriverCookieValue } from '@/lib/driver-auth'
+import { GATE_ENABLED } from '@/lib/gate-flag'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -50,6 +51,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const driver = parseDriverCookieValue(req.cookies.get(DRIVER_COOKIE)?.value)
   if (!driver) return NextResponse.json({ ok: false, message: 'Please log in again.' }, { status: 401 })
+  if (!GATE_ENABLED) return NextResponse.json({ ok: false, message: `The gate button is turned off for now. ${KEYPAD}` })
   const key = secret()
   if (!key) return NextResponse.json({ ok: false, message: `The gate button is not set up yet. ${KEYPAD}` })
 

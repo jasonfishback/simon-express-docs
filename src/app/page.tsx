@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import DriverBadge from '@/components/DriverBadge'
+import { GATE_ENABLED } from '@/lib/gate-flag'
 
 export default function HomePage() {
   const router = useRouter()
@@ -351,6 +352,7 @@ export default function HomePage() {
           </div>
         </button>
         {/* Yard gate card - blue accent; opens the gate inside the 1-mile geofence */}
+        {GATE_ENABLED && (
         <button
           onClick={() => router.push('/gate')}
           onTouchStart={() => setPressed('gate')}
@@ -418,6 +420,7 @@ export default function HomePage() {
             </div>
           </div>
         </button>
+        )}
       </main>
 
       {/* Footer — respects iOS home indicator */}

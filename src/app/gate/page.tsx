@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import styles from '../docs/page.module.css'
 import DriverBadge from '@/components/DriverBadge'
+import { GATE_ENABLED } from '@/lib/gate-flag'
 
 type Result = { ok: boolean; message: string; reason?: string | null; distanceMiles?: number | null }
 type Status = { state: 'open' | 'closed'; basis?: string; detail?: string }
@@ -44,7 +45,12 @@ export default function GatePage() {
       setStatus(st && (st.state === 'open' || st.state === 'closed') && typeof st.detail === 'string' ? st : null)
     } catch { /* keep the last one */ }
   }, [])
+  // Gate button is switched off: send anyone with an old link back home.
   useEffect(() => {
+    if (!GATE_ENABLED) window.location.replace('/')
+  }, [])
+  useEffect(() => {
+    if (!GATE_ENABLED) return
     void loadStatus()
     const t = setInterval(() => void loadStatus(), 30000)
     return () => clearInterval(t)
@@ -75,6 +81,8 @@ export default function GatePage() {
   }
 
   const busy = phase !== 'idle'
+
+  if (!GATE_ENABLED) return null
 
   return (
     <div className={styles.app}>
