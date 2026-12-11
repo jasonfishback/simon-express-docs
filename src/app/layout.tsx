@@ -5,6 +5,12 @@ export const metadata: Metadata = {
   title: 'Simon Express — Driver Portal',
   description: 'Document submission and fuel pricing for Simon Express drivers.',
   manifest: '/manifest.json',
+  // Home-screen icon (Add to Home Screen on iPhone/Android). The manifest
+  // pointed at /icon-192.png + /icon-512.png, which did not exist until 12/11/26.
+  icons: {
+    icon: [{ url: '/icon-192.png', sizes: '192x192', type: 'image/png' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   themeColor: '#FAFAF7',
   appleWebApp: {
     capable: true,
