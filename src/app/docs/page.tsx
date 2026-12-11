@@ -4,6 +4,8 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import styles from './page.module.css'
 import DriverBadge from '@/components/DriverBadge'
 import { getDriverFromDocumentCookie } from '@/lib/driver-auth'
+import { upload } from '@vercel/blob/client'
+import { DOC_UPLOAD_PREFIX } from '@/lib/doc-upload'
 
 type Tag = 'bol' | 'lumper' | 'receipt' | 'other'
 
@@ -38,15 +40,43 @@ const GROUP_LABELS: Record<Tag, string> = {
 
 type AppScreen = 'form' | 'sending' | 'success' | 'error'
 
-// Vercel serverless hard limit is 4.5 MB. We target 3.5 MB per batch to stay safely under.
-const MAX_PAYLOAD_BYTES = 3.5 * 1024 * 1024
+// Files go straight from the phone to storage (Vercel Blob), then /api/submit
+// emails them. Nothing big ever passes through a Vercel function, whose
+// 4.5 MB request limit is what used to fail large submissions.
+const UPLOAD_TRIES = 3
+// Above this, upload in resumable chunks so a weak signal only retries a piece.
+const MULTIPART_BYTES = 4 * 1024 * 1024
 
 function estimatePayloadBytes(docs: DocFile[]): number {
   return docs.reduce((sum, d) => {
-    const dataUrl = d.bwDataUrl || d.previewUrl || ''
     // base64 string length → raw bytes ≈ length * 0.75
-    return sum + Math.round(dataUrl.length * 0.75)
+    if (d.bwDataUrl) return sum + Math.round(d.bwDataUrl.length * 0.75)
+    return sum + d.file.size
   }, 0)
+}
+
+function safeFileName(name: string): string {
+  return name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(-60) || 'document.pdf'
+}
+
+async function uploadWithRetry(name: string, blob: Blob, onProgress: (fraction: number) => void): Promise<string> {
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= UPLOAD_TRIES; attempt++) {
+    try {
+      const res = await upload(`${DOC_UPLOAD_PREFIX}${name}`, blob, {
+        access: 'public',
+        handleUploadUrl: '/api/docs-upload',
+        contentType: 'application/pdf',
+        multipart: blob.size > MULTIPART_BYTES,
+        onUploadProgress: (e) => onProgress(e.percentage / 100),
+      })
+      return res.url
+    } catch (err) {
+      lastErr = err
+      if (attempt < UPLOAD_TRIES) await new Promise((r) => setTimeout(r, 1500 * attempt))
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Upload failed')
 }
 
 function formatBytes(bytes: number): string {
@@ -181,6 +211,9 @@ export default function Home() {
         // Process B&W immediately and store result
         const bw = await applyBW(original)
         doc.bwDataUrl = bw
+        // Drop the full-size color original: a dozen 12 MP photos held as
+        // strings can run a phone browser out of memory. Only the scan is used.
+        doc.previewUrl = null
       }
 
       setDocs((prev) => [...prev, doc])
@@ -216,22 +249,21 @@ export default function Home() {
   const allTagged = docs.length > 0 && docs.every((d) => d.tag !== null)
   const loadOk = loadNumber.trim().length > 0
 
-  const buildPdf = async (groupDocs: DocFile[]): Promise<string> => {
+  // Photos in a group → one B&W PDF. (PDFs the driver picked are sent as-is,
+  // separately.) Null when the group has no photos.
+  const buildPdf = async (groupDocs: DocFile[]): Promise<Blob | null> => {
+    const photos = groupDocs.filter((d) => d.file.type !== 'application/pdf')
+    if (photos.length === 0) return null
     // @ts-ignore
     const { jsPDF } = await import('jspdf')
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
     let first = true
 
-    for (const doc of groupDocs) {
+    for (const doc of photos) {
       if (!first) pdf.addPage()
       first = false
 
-      if (doc.file.type === 'application/pdf') {
-        pdf.setFontSize(13)
-        pdf.text(`PDF attachment: ${doc.file.name}`, 15, 30)
-        pdf.setFontSize(10)
-        pdf.text('(Original PDF included)', 15, 42)
-      } else {
+      {
         // Always use the B&W processed version — never the original color photo
         let dataUrl = doc.bwDataUrl
         if (!dataUrl) {
@@ -252,112 +284,98 @@ export default function Home() {
       }
     }
 
-    const dataUri = pdf.output('datauristring')
-    return dataUri.split(',')[1]
-  }
-
-  // Split attachments into batches that each fit under MAX_PAYLOAD_BYTES
-  const splitIntoBatches = (
-    attachments: { name: string; base64: string; label: string; count: number; estBytes: number }[]
-  ) => {
-    const batches: typeof attachments[] = []
-    let current: typeof attachments = []
-    let currentSize = 0
-    for (const att of attachments) {
-      if (att.estBytes > MAX_PAYLOAD_BYTES) {
-        if (current.length > 0) { batches.push(current); current = []; currentSize = 0 }
-        batches.push([att])
-        continue
-      }
-      if (currentSize + att.estBytes > MAX_PAYLOAD_BYTES && current.length > 0) {
-        batches.push(current)
-        current = []
-        currentSize = 0
-      }
-      current.push(att)
-      currentSize += att.estBytes
-    }
-    if (current.length > 0) batches.push(current)
-    return batches
+    return pdf.output('blob') as Blob
   }
 
   const handleSubmit = async () => {
     setScreen('sending')
     setProgress(5)
-    setStatusMsg('Grouping documents...')
+    setStatusMsg('Getting your documents ready...')
 
     try {
       const groups: Record<Tag, DocFile[]> = { bol: [], lumper: [], receipt: [], other: [] }
       docs.forEach((d) => { if (d.tag) groups[d.tag].push(d) })
 
-      setProgress(20)
-      setStatusMsg('Applying B&W scan processing...')
-
-      const attachments: { name: string; base64: string; label: string; count: number; estBytes: number }[] = []
+      // 1. Build the files: one B&W PDF per document type, plus any PDFs the
+      //    driver picked, sent exactly as they are.
+      const files: { name: string; label: string; count: number; blob: Blob }[] = []
       const tags: Tag[] = ['bol', 'lumper', 'receipt', 'other']
-      for (const tag of tags) {
+      for (let t = 0; t < tags.length; t++) {
+        const tag = tags[t]
         if (groups[tag].length === 0) continue
-        setStatusMsg(`Converting ${GROUP_LABELS[tag].replace(/_/g, ' ')} to PDF...`)
-        const base64 = await buildPdf(groups[tag])
-        const estBytes = Math.round(base64.length * 0.75)
-        attachments.push({
-          name: `${GROUP_LABELS[tag]}.pdf`,
-          base64,
-          label: GROUP_LABELS[tag].replace(/_/g, ' '),
-          count: groups[tag].length,
-          estBytes,
-        })
-        setProgress(20 + (attachments.length / tags.length) * 40)
+        const label = GROUP_LABELS[tag].replace(/_/g, ' ')
+        setStatusMsg(`Converting ${label} to PDF...`)
+        const photoCount = groups[tag].filter((d) => d.file.type !== 'application/pdf').length
+        const pdfBlob = await buildPdf(groups[tag])
+        if (pdfBlob) files.push({ name: `${GROUP_LABELS[tag]}.pdf`, label, count: photoCount, blob: pdfBlob })
+        let n = 0
+        for (const d of groups[tag]) {
+          if (d.file.type !== 'application/pdf') continue
+          n++
+          files.push({
+            name: `${GROUP_LABELS[tag]}_${n}_${safeFileName(d.file.name)}`,
+            label: `${label} (PDF file ${n})`,
+            count: 0,
+            blob: d.file,
+          })
+        }
+        setProgress(5 + ((t + 1) / tags.length) * 20)
       }
 
-      // Split into batches if total size exceeds limit
-      const batches = splitIntoBatches(attachments)
-      const totalBatches = batches.length
-
-      for (let i = 0; i < batches.length; i++) {
-        const batch = batches[i]
-        const batchLabel = totalBatches > 1 ? ` (Part ${i + 1} of ${totalBatches})` : ''
-        setProgress(60 + (i / totalBatches) * 35)
+      // 2. Upload each file straight to storage. Retries on a weak signal.
+      const totalBytes = files.reduce((sum, f) => sum + f.blob.size, 0) || 1
+      let doneBytes = 0
+      const attachments: { name: string; url: string; label: string; count: number }[] = []
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i]
         setStatusMsg(
-          totalBatches > 1
-            ? `Sending batch ${i + 1} of ${totalBatches} to billing...`
-            : 'Sending to billing...'
+          files.length > 1
+            ? `Uploading file ${i + 1} of ${files.length} (${formatBytes(f.blob.size)})...`
+            : `Uploading (${formatBytes(f.blob.size)})...`
         )
-
-        const sendAttachments = batch.map(({ estBytes: _e, ...rest }) => rest)
-
-        const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 60000)
-
-        const res = await fetch('/api/submit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            driverName: driverName || 'Driver',
-            loadNumber,
-            notes,
-            ccEmail: ccEmail.trim() || undefined,
-            attachments: sendAttachments,
-            batchLabel,
-          }),
+        const url = await uploadWithRetry(f.name, f.blob, (fraction) => {
+          setProgress(25 + ((doneBytes + fraction * f.blob.size) / totalBytes) * 60)
         })
-        clearTimeout(timeout)
-
-        const data = await res.json()
-        if (!res.ok) throw new Error(data.error || 'Send failed')
+        doneBytes += f.blob.size
+        attachments.push({ name: f.name, url, label: f.label, count: f.count })
       }
+
+      // 3. Tell the server to email them. This request is tiny.
+      setProgress(88)
+      setStatusMsg('Sending to billing...')
+
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 90000)
+      const res = await fetch('/api/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          driverName: driverName || 'Driver',
+          loadNumber,
+          notes,
+          ccEmail: ccEmail.trim() || undefined,
+          attachments,
+        }),
+      })
+      clearTimeout(timeout)
+
+      const data = await res.json().catch(() => ({} as { error?: string; emails?: number }))
+      if (!res.ok) throw new Error(data.error || `Send failed (${res.status}). Please try again.`)
 
       setProgress(100)
       setStatusMsg('Done!')
       await new Promise((r) => setTimeout(r, 400))
-      const batchNote = totalBatches > 1 ? ` (sent in ${totalBatches} emails due to size)` : ''
+      const emailCount = typeof data.emails === 'number' ? data.emails : 1
+      const batchNote = emailCount > 1 ? ` (sent in ${emailCount} emails due to size)` : ''
       setSuccessMsg(`Load #${loadNumber} B&W scans sent to billing@simonexpress.com${batchNote}.`)
       setScreen('success')
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Something went wrong'
       if (msg.includes('abort') || msg.includes('AbortError') || (err instanceof Error && err.name === 'AbortError')) {
         setErrorMsg('The request timed out — but your documents may have still been sent. Please check with billing before trying again.')
+      } else if (/failed to fetch|network|load failed/i.test(msg)) {
+        setErrorMsg('Lost connection while uploading. Your photos are still here — tap Try Again when you have signal.')
       } else {
         setErrorMsg(msg)
       }
@@ -477,15 +495,9 @@ export default function Home() {
                 <span className={styles.summaryChip}><span className={styles.dot} style={{ background: '#A16207' }}/>{counts.receipt} Receipt</span>
                 <span className={styles.summaryChip}><span className={styles.dot} style={{ background: 'var(--steel)' }}/>{counts.other} Other</span>
                 <span className={styles.summaryTotal}>{docs.length} total</span>
-                {(() => {
-                  const bytes = estimatePayloadBytes(docs)
-                  const batches = Math.ceil(bytes / MAX_PAYLOAD_BYTES)
-                  return (
-                    <span className={styles.summaryTotal} style={{ color: '#888', marginLeft: 4 }}>
-                      {formatBytes(bytes)}{batches > 1 ? ` · ${batches} emails` : ''}
-                    </span>
-                  )
-                })()}
+                <span className={styles.summaryTotal} style={{ color: '#888', marginLeft: 4 }}>
+                  {formatBytes(estimatePayloadBytes(docs))}
+                </span>
               </div>
             )}
           </section>
